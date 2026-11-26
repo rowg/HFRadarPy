@@ -2540,6 +2540,232 @@ class Radial(fileParser):
                         + f"]: See results in column {test_str} below"
         self.append_to_tableheader(test_str, "(flag)")
 
+    def qc_spatial_median_area(
+            self, test_seg=None, neighbor_seg=None, fail_seg=None, smed_current_difference=30, recalculate=False
+    ):
+        """
+        Ensures that velocity in an area is not too different from nearby radial velocities.
+        Written for wind turbine interference mitigation but could be more generally used for areas that are problematic at times
+        test_vel is the set of radial velocities in the test area
+        For the CVOW farm the area is defined by
+        lat > 36.8220 and < 36.9933 and lon > -75.4837 and < -75.2159
+        neighbor_vel is a set of radial velocities for nearby radial cells using range and bearing segments
+        Required to pass the test: |median(test_vel) - median(neighbor_vel)| <= radial_smed_current_difference
+        mask_seg the set of velocities in this area will fail if the test fails, this is a braoder area than test area
+
+        Args:
+        test_seg (dictionary): defines test area could have one of two formats
+            EITHER this format
+                lat_min (float) :
+                    minimum latitude
+                lat_max (float) :
+                    maximum latitude
+                lon_min (float) :
+                    minimum longitude
+                lon_max (float) :
+                    maximum longitude
+            OR this format
+                range_min (int) :
+                    Minimum range given in kilometers
+                range_max (int) :
+                    Maximum range given in kilometers
+                bearingTrue_start (int) :
+                    Start bearing of a segment (The angular segment will start at this value given in
+                    degrees True and it will extend in a CLOCKWISE direction until it reaches the stop bearing.)
+                bearingTrue_stop (int) :
+                    Stop bearing of a segment (The angular segment begins at the start bearing and extends CLOCKWISE
+                    until it reaches this value given in degrees True.)
+
+        neighbor_seg (array of dictionaries): defines neighborhood area
+                Each array element is a dictionary defined by the following keys:
+                range_min (int) :
+                    Minimum range given in kilometers
+                range_max (int) :
+                    Maximum range given in kilometers
+                bearingTrue_start (int) :
+                    Start bearing of a segment (The angular segment will start at this value given in
+                    degrees True and it will extend in a CLOCKWISE direction until it reaches the stop bearing.)
+                bearingTrue_stop (int) :
+                    Stop bearing of a segment (The angular segment begins at the start bearing and extends CLOCKWISE
+                    until it reaches this value given in degrees True.)
+        fail_seg (dictionary): defines area that will fail if the test fails
+                range_min (int) :
+                    Minimum range given in kilometers
+                range_max (int) :
+                    Maximum range given in kilometers
+                bearingTrue_start (int) :
+                    Start bearing of a segment (The angular segment will start at this value given in
+                    degrees True and it will extend in a CLOCKWISE direction until it reaches the stop bearing.)
+                bearingTrue_stop (int) :
+                    Stop bearing of a segment (The angular segment begins at the start bearing and extends CLOCKWISE
+                    until it reaches this value given in degrees True.)
+        smed_current_difference (int, optional):
+                Current difference (cm/s). Defaults to 30.
+
+         # LISL / CVOW Example:
+            test_seg = {"lon_min": 36.8220,
+                   "lon_max": 36.9933,
+                   "lat_min": -75.4837,
+                   "lat_max": -75.2159
+                   }
+            neighbor_seg = [
+                    {
+                    "range_min": 29,
+                    "range_max": 35,
+                    "bearingTrue_start": 49,
+                    "bearingTrue_stop": 74
+                    },
+                    {
+                    "range_min": 75,
+                    "range_max": 82,
+                    "bearingTrue_start": 49,
+                    "bearingTrue_stop": 74
+                    }
+                    ]
+
+            fail_seg = {"range_min": 40,
+                        "range_max": 70,
+                        "bearingTrue_start": 49,
+                        "bearingTrue_stop": 74
+                        }
+        """
+
+
+        test_str = "Q801"
+
+        if not test_seg or not neighbor_seg or not fail_seg:
+            logger.warning(f"qc_spatial_median_area did not run because a required argument was not defined")
+            return
+
+        #check that test hasn't been run before
+        if self.duplicate_test_check(test_str, recalculate=recalculate):
+            return
+
+        self.data[test_str] = 1
+
+        try:
+            # Select radial data within the lat and lon limits
+            if 'lat_min' in test_seg:
+                mask = (
+                        (self.data["LOND"] >= test_seg["lon_min"]) &
+                        (self.data["LOND"] <= test_seg["lon_max"]) &
+                        (self.data["LATD"] >= test_seg["lat_min"]) &
+                        (self.data["LATD"] <= test_seg["lat_max"])
+                )
+
+            if 'range_min' in test_seg:
+                # Select radial data within the range and bearing limits
+                range_mask = (
+                        (self.data["RNGE"] >= seg['range_min']) &
+                        (self.data["RNGE"] <= seg['range_max'])
+                )
+
+                if seg['bearingTrue_stop'] - seg['bearingTrue_start'] > 0:
+
+                    bearing_mask = (
+                            (self.data["BEAR"] >= seg['bearingTrue_start']) &
+                            (self.data["BEAR"] <= seg['bearingTrue_stop'])
+                    )
+
+                else:
+
+                    # Handle segments that cross the 0/360 degree boundary
+                    bearing_mask = (
+                            (self.data["BEAR"] >= seg['bearingTrue_start']) |
+                            (self.data["BEAR"] <= seg['bearingTrue_stop'])
+                    )
+
+                mask = range_mask & bearing_mask
+
+            test_median_velocity = np.nanmedian(self.data.loc[mask, 'VELO'])
+            del mask
+
+            #Find median of neighboring velocities
+            segment_velocities = []
+
+            for seg in neighbor_seg:
+
+                # Select radial data within the range and bearing limits
+                range_mask = (
+                        (self.data["RNGE"] >= seg['range_min']) &
+                        (self.data["RNGE"] <= seg['range_max'])
+                )
+
+                if seg['bearingTrue_stop'] - seg['bearingTrue_start'] > 0:
+
+                    bearing_mask = (
+                            (self.data["BEAR"] >= seg['bearingTrue_start']) &
+                            (self.data["BEAR"] <= seg['bearingTrue_stop'])
+                    )
+
+                else:
+
+                    # Handle segments that cross the 0/360 degree boundary
+                    bearing_mask = (
+                            (self.data["BEAR"] >= seg['bearingTrue_start']) |
+                            (self.data["BEAR"] <= seg['bearingTrue_stop'])
+                    )
+
+                mask = range_mask & bearing_mask
+
+                # Extract velocities within this segment
+                velocities = self.data.loc[mask, 'VELO'].dropna()
+
+                if not velocities.empty:
+                    segment_velocities.extend(velocities.tolist())
+
+            # Calculate median velocity across all selected segments
+            if segment_velocities:
+                neighbor_median_velocity = np.median(segment_velocities)
+            else:
+                neighbor_median_velocity = np.nan
+            del seg, mask
+
+            # calculate test area median velocity minus median of neighbors
+            velocity_difference = test_median_velocity - neighbor_median_velocity
+            if not np.isnan(velocity_difference):
+                logger.info(f"{self.time}, {velocity_difference:.0f}")
+
+            if abs(velocity_difference) >= smed_current_difference:
+                # Select radial data within the range and bearing limits
+                range_mask = (
+                    (self.data["RNGE"] >= fail_seg['range_min']) &
+                    (self.data["RNGE"] <= fail_seg['range_max'])
+                    )
+
+                if fail_seg['bearingTrue_stop'] - fail_seg['bearingTrue_start'] > 0:
+
+                    bearing_mask = (
+                            (self.data["BEAR"] >= fail_seg['bearingTrue_start']) &
+                            (self.data["BEAR"] <= fail_seg['bearingTrue_stop'])
+                    )
+
+                else:
+
+                    # Handle segments that cross the 0/360 degree boundary
+                    bearing_mask = (
+                            (self.data["BEAR"] >= fail_seg['bearingTrue_start']) |
+                            (self.data["BEAR"] <= fail_seg['bearingTrue_stop'])
+                    )
+
+                mask = range_mask & bearing_mask
+
+                # Set flag within this segment
+                self.data.loc[mask, test_str] = 4
+
+        except:
+            self.data[test_str] = 2  # in case of an error, add column of "not evaluated" flags
+            logger.warning(f"qc_spatial_median_area did not run due to an error")
+
+        self.metadata['QCTest'][
+            test_str] = f"qc_spatial_median_area ({test_str}) - Test applies to each row. Thresholds=" \
+                        + "[ "  \
+                        + f"current_difference={str(smed_current_difference)} (cm/s) " \
+                        + f"]: See results in column {test_str} below"
+        self.append_to_tableheader(test_str, "(flag)")
+
+
+
     def qc_qartod_syntax(self, recalculate=False):
         """
         Integrated Ocean Observing System (IOOS)

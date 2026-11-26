@@ -2479,6 +2479,7 @@ class Total(fileParser):
        """
 
         test_str = "QCOP"
+        applied_test_str = ''
 
         # check that test hasn't been run before
         if self.duplicate_test_check(test_str, recalculate=recalculate):
@@ -2493,7 +2494,7 @@ class Total(fileParser):
                             + f"See results in column {test_str} below"
             return
 
-        applied_test_str = ''
+
         success = 0  # start with none of the tests running successfully
 
         #flag segment will be executed first
